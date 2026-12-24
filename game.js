@@ -1,6 +1,6 @@
 /* Online hra pro dva. Zakladatel hry (hráč 0) rozhoduje, host (hráč 1) posílá tahy. */
 'use strict';
-const ROUNDS = 6, ROUND_MS = 45000, GOAL_LEAD = 25, PREFIX = 'pismstadion-';
+const ROUNDS = 6, ROUND_MS = 90000, PREFIX = 'pismstadion2-';
 const $ = (id) => document.getElementById(id);
 const code = new URLSearchParams(location.search).get('hra');
 const isHost = !code;
@@ -10,62 +10,57 @@ let dict, peer, conn, view, endsAt = 0, picked = [], shownRound = 0;
 let S; // úplný stav, jen u zakladatele
 let roundTimer;
 
-const points = (w) => w.length + Math.max(0, w.length - 4) * 2;
 const cleanName = (n, fallback) => String(n || '').trim().slice(0, 14) || fallback;
 
 async function loadDict() {
-  const [aff, dic] = await Promise.all(['dict/index.aff', 'dict/index.dic'].map(async (u) => {
-    const r = await fetch(u);
-    if (!r.ok) throw new Error(u);
-    return r.text();
-  }));
-  dict = Words.parse(aff, dic);
+  const r = await fetch('dict/nouns.txt');
+  if (!r.ok) throw new Error(r.status);
+  dict = Words.parse(await r.text());
 }
 
 /* ---------- zakladatel ---------- */
 
 function newMatch(names) {
-  return { names, goals: [0, 0], total: [0, 0], round: 0, phase: 'lobby',
-           letters: [], words: [[], []], lead: 0, ready: [false, false], best: '' };
+  return { names, goals: [0, 0], total: [0, 0], yellow: [0, 0], round: 0, phase: 'lobby',
+           letters: [[], []], words: [[], []], ready: [false, false], best: '', result: null };
 }
 
 function startRound() {
-  Object.assign(S, { round: S.round + 1, phase: 'play', letters: Words.drawLetters(dict),
-                     words: [[], []], lead: 0, ready: [false, false], best: '' });
+  const all = Words.drawLetters(dict);
+  // Červená karta: v tomto kole o jedno písmeno méně.
+  const red = S.result ? S.result.red : [false, false];
+  Object.assign(S, { round: S.round + 1, phase: 'play', letters: [0, 1].map((i) => (red[i] ? all.slice(0, -1) : all)),
+                     words: [[], []], ready: [false, false], best: '', result: null, all });
   endsAt = Date.now() + ROUND_MS;
   clearTimeout(roundTimer);
   roundTimer = setTimeout(endRound, ROUND_MS);
-  const round = S.round, match = S;
-  Words.longest(dict, S.letters, (w) => {
-    if (S !== match || S.round !== round) return;
-    S.best = w;
-    if (S.phase !== 'play') broadcast();
-  });
   broadcast();
 }
 
 function endRound() {
+  const r = Rules.score(S.words, S.letters);
+  S.words = r.words;
+  S.result = { steps: r.steps, goal: r.goal, yellow: r.yellow, red: r.red };
+  for (const i of [0, 1]) {
+    S.total[i] += r.steps[i];
+    if (r.yellow[i]) S.yellow[i]++;
+  }
+  if (r.goal >= 0) S.goals[r.goal]++;
+  S.best = Words.longest(dict, S.all);
   S.phase = S.round >= ROUNDS ? 'end' : 'break';
   broadcast();
 }
 
-// Vrací text chyby, nebo null po přijetí slova.
+// Vrací text chyby, nebo null po zapsání slova (i neplatného – to zešedne).
 function submit(player, word) {
   if (S.phase !== 'play' || Date.now() > endsAt) return 'Kolo už skončilo';
   if (word.length < 3) return 'Aspoň 3 písmena';
-  if (!Words.fits(word, S.letters)) return 'Tato písmena nemáš';
-  if (S.words[player].includes(word)) return 'Už máš';
-  if (!Words.isWord(dict, word)) return 'Neznámé slovo';
-  S.words[player].push(word);
-  S.total[player] += points(word);
-  S.lead += player === 0 ? points(word) : -points(word);
-  if (Math.abs(S.lead) >= GOAL_LEAD) {
-    S.goals[S.lead > 0 ? 0 : 1]++;
-    S.lead = 0;
-    S.scorer = { player, id: Date.now() };
-  }
+  if (!Words.fits(word, S.letters[player])) return 'Tato písmena nemáš';
+  if (S.words[player].some((x) => x.w === word)) return 'Už máš';
+  const ok = Words.isWord(dict, word);
+  S.words[player].push({ w: word, ok });
   broadcast();
-  return null;
+  return ok ? null : 'není ve slovníku podstatných jmen';
 }
 
 function markReady(player) {
@@ -80,8 +75,8 @@ function markReady(player) {
 function viewFor(player) {
   return {
     ...S,
-    words: S.words.map((w, i) => (S.phase === 'play' && i !== player ? w.map(() => '•••') : w)),
-    best: S.phase === 'play' ? '' : S.best,
+    words: S.words.map((w, i) => (S.phase === 'play' && i !== player ? w.map(() => ({ w: '•••' })) : w)),
+    all: undefined,
     left: Math.max(0, endsAt - Date.now()),
   };
 }
@@ -157,44 +152,67 @@ function peerError(e) {
 const status = (t) => { $('status').textContent = t; };
 
 function feedback(word, error) {
-  $('msg').textContent = error ? `${word.toUpperCase()}: ${error}` : `${word.toUpperCase()} +${points(word)}`;
+  $('msg').textContent = error ? `${word.toUpperCase()}: ${error}` : `${word.toUpperCase()} ✓`;
+}
+
+function wordItem(x) {
+  const li = document.createElement('li');
+  li.textContent = x.w;
+  if (x.ok === false) li.className = 'bad';
+  else if (x.shared) li.className = 'shared';
+  return li;
+}
+
+// 20 polí pro písmena a 21. pole s brankou.
+function track(i, v) {
+  const playing = v.phase === 'play';
+  const text = playing && i !== me ? '' : v.words[i].filter((x) => x.ok && !x.shared).map((x) => x.w).join('');
+  $('t' + i).replaceChildren(...Array.from({ length: Rules.GOAL }, (_, k) => {
+    const cell = document.createElement('span');
+    const goal = k === Rules.GOAL - 1;
+    cell.textContent = goal ? (text.length > k ? '⚽' : '🥅') : text[k] || '';
+    if (text[k]) cell.className = 'full';
+    return cell;
+  }));
 }
 
 function render(v) {
   const newRound = v.phase === 'play' && (v.round !== shownRound || !view || view.phase !== 'play');
-  const goal = v.scorer && view && (!view.scorer || view.scorer.id !== v.scorer.id);
   view = v;
   $('menu').hidden = $('lobby').hidden = true;
   $('game').hidden = false;
   endsAt = Date.now() + v.left;
   if (newRound) { shownRound = v.round; picked = []; $('msg').textContent = ''; }
-  if (goal) $('msg').textContent = `GÓL! ${v.names[v.scorer.player]} ⚽`;
 
+  const playing = v.phase === 'play';
   for (const i of [0, 1]) {
     $('n' + i).textContent = v.names[i] + (i === me ? ' (ty)' : '');
     $('g' + i).textContent = v.goals[i];
-    $('p' + i).textContent = `${v.total[i]} b.`;
-    $('w' + i).replaceChildren(...v.words[i].map((w) => {
-      const li = document.createElement('li');
-      li.textContent = w === '•••' ? w : `${w} ${points(w)}`;
-      return li;
-    }));
+    $('p' + i).textContent = `🟨 ${v.yellow[i]}` + (playing && v.letters[i].length < 11 ? ' 🟥' : '');
+    // neplatná slova na konec seznamu
+    $('w' + i).replaceChildren(...[...v.words[i]].sort((a, b) => (a.ok === false) - (b.ok === false)).map(wordItem));
+    track(i, v);
   }
   $('round').textContent = `Kolo ${v.round}/${ROUNDS}`;
-  // Modrý útočí doprava, červený doleva.
-  $('ball').style.left = `${50 + (v.lead / GOAL_LEAD) * 45}%`;
 
-  const playing = v.phase === 'play';
   $('play').hidden = !playing;
   $('summary').hidden = playing;
   if (!playing) {
+    const r = v.result;
+    if (r.goal >= 0) $('msg').textContent = `GÓL! ${v.names[r.goal]} ⚽`;
+    else $('msg').textContent = 'V tomto kole bez gólu';
     let verdict = `Konec ${v.round}. kola`;
     if (v.phase === 'end') {
       const diff = v.goals[0] - v.goals[1] || v.total[0] - v.total[1];
       verdict = diff === 0 ? 'Remíza!' : (diff > 0) === (me === 0) ? '🏆 Vyhráváš!' : 'Tentokrát vyhrál soupeř';
     }
     $('verdict').textContent = verdict;
-    $('best').textContent = v.best ? `Nejdelší možné slovo: ${v.best.toUpperCase()} (${v.best.length})` : 'Hledám nejdelší slovo…';
+    const cards = [0, 1].flatMap((i) => [
+      r.yellow[i] ? `🟨 ${v.names[i]}: kratší nejdelší slovo` : '',
+      r.red[i] && v.phase !== 'end' ? `🟥 ${v.names[i]}: příště o písmeno méně` : '',
+    ]).filter(Boolean);
+    $('cards').textContent = [`Polí: ${r.steps[0]} : ${r.steps[1]}`, ...cards].join(' · ');
+    $('best').textContent = v.best ? `Nejdelší možné slovo: ${v.best.toUpperCase()} (${v.best.length})` : '';
     $('ready').textContent = v.ready[me] ? 'Čekám na soupeře…' : v.phase === 'end' ? 'Odveta' : 'Další kolo';
     $('ready').disabled = v.ready[me];
   }
@@ -202,8 +220,9 @@ function render(v) {
 }
 
 function renderTiles() {
-  $('typed').textContent = picked.map((i) => view.letters[i]).join('');
-  $('tiles').replaceChildren(...view.letters.map((c, i) => {
+  const letters = view.letters[me];
+  $('typed').textContent = picked.map((i) => letters[i]).join('');
+  $('tiles').replaceChildren(...letters.map((c, i) => {
     const b = document.createElement('button');
     b.textContent = c;
     b.disabled = picked.includes(i);
@@ -213,7 +232,7 @@ function renderTiles() {
 }
 
 function send() {
-  const word = picked.map((i) => view.letters[i]).join('');
+  const word = picked.map((i) => view.letters[me][i]).join('');
   if (!word) return;
   picked = [];
   if (isHost) feedback(word, submit(0, word));
@@ -240,7 +259,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Backspace') { e.preventDefault(); picked.pop(); renderTiles(); }
   else if (e.key === 'Escape') { picked = []; renderTiles(); }
   else {
-    const i = view.letters.findIndex((c, k) => c === e.key.toLowerCase() && !picked.includes(k));
+    const i = view.letters[me].findIndex((c, k) => c === e.key.toLowerCase() && !picked.includes(k));
     if (i >= 0) { picked.push(i); renderTiles(); }
   }
 });

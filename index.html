@@ -23,12 +23,13 @@
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .blue { color: #7cc4ff; } .red { color: #ff9a8a; }
   #clock { font-size: 1.6rem; font-weight: 800; text-align: center; }
-  .pitch { position: relative; height: 110px; margin: 8px 0; border: 3px solid #cfe8d4; border-radius: 6px;
-           background: repeating-linear-gradient(90deg, #2f7d43 0 10%, #358a4a 10% 20%); }
-  .pitch::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; border-left: 3px solid #cfe8d4; }
-  .goal { position: absolute; top: 30%; height: 40%; width: 10px; }
-  .goal.l { left: 0; background: #7cc4ff; } .goal.r { right: 0; background: #ff9a8a; }
-  #ball { position: absolute; top: 50%; left: 50%; font-size: 34px; transform: translate(-50%, -50%); transition: left .4s; }
+  .pitch { margin: 8px 0; padding: 8px; border: 3px solid #cfe8d4; border-radius: 6px; background: #2f7d43;
+           display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .track { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+  .track span { aspect-ratio: 1; border-radius: 50%; background: #0004; display: flex; align-items: center;
+                justify-content: center; font-weight: 800; font-size: .85rem; text-transform: uppercase; color: #222; }
+  #t0 .full { background: #7cc4ff; } #t1 .full { background: #ff9a8a; }
+  li.bad { opacity: .4; } li.shared { opacity: .55; text-decoration: line-through; }
   #typed { min-height: 52px; background: #0a1812; border-radius: 10px; font-size: 1.7rem; letter-spacing: 3px;
            display: flex; align-items: center; justify-content: center; text-transform: uppercase; }
   #tiles { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin: 10px 0; }
@@ -46,8 +47,10 @@
   <section id="menu" class="stack">
     <input id="name" maxlength="14" placeholder="Tvoje jméno">
     <button id="start" disabled>Načítám slovník…</button>
-    <p class="muted">Hra pro dva. 6 kol po 45 sekundách. Z 11 písmen skládej česká slova (aspoň 3 písmena).
-      Delší slovo = víc bodů. Náskok 25 bodů je gól.</p>
+    <p class="muted">Hra pro dva. 6 kol po 90 sekundách. Z 11 písmen skládej podstatná jména v 1. pádě
+      (aspoň 3 písmena). Slova, která máte oba, se ruší. Každé písmeno platných slov je jedno pole, 21. pole je gól.
+      🟨 za kratší nejdelší slovo. Když soupeř využije všechna písmena, máš 🟥 a příště o písmeno méně.</p>
+    <p class="muted">Slovník: MorfFlex CZ (ÚFAL UK) / UniMorph, <a href="dict/LICENSE.md" style="color:inherit">CC BY-NC-SA 4.0</a></p>
   </section>
 
   <section id="lobby" class="stack" hidden>
@@ -63,7 +66,7 @@
       <div><div id="clock">45</div><div id="round" class="muted"></div></div>
       <div><div class="name red" id="n1"></div><b id="g1">0</b><div id="p1" class="muted"></div></div>
     </div>
-    <div class="pitch"><div class="goal l"></div><div class="goal r"></div><div id="ball">⚽</div></div>
+    <div class="pitch"><div id="t0" class="track"></div><div id="t1" class="track"></div></div>
 
     <div id="play">
       <div id="typed"></div>
@@ -77,6 +80,7 @@
 
     <div id="summary" hidden class="stack">
       <h2 id="verdict" style="text-align:center;margin:4px 0"></h2>
+      <div id="cards" class="muted"></div>
       <div id="best" class="muted"></div>
       <button id="ready">Další kolo</button>
     </div>
@@ -92,6 +96,7 @@
 </main>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="words.js"></script>
+<script src="rules.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
